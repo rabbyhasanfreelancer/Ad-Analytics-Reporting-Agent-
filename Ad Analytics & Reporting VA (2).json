@@ -1,0 +1,905 @@
+{
+  "name": "Ad Analytics & Reporting VA",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "cca6a663-6b3b-41f9-8212-b665c9daa35b",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -352,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "6da8528a-00d8-40f5-8484-fedaa714cd43",
+      "name": "Weekly - Monday 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -320,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Calculate ROAS, CPA, CTR, CPC and Status\nconst TARGET_ROAS = 3.0;\nconst TARGET_CPA = 15;\nreturn $input.all().map(item => {\n  const d = item.json;\n  const roas = d.Spend ? +(d.Revenue / d.Spend).toFixed(2) : 0;\n  const cpa = d.Conversions ? +(d.Spend / d.Conversions).toFixed(2) : 0;\n  const ctr = d.Impressions ? +(d.Clicks / d.Impressions * 100).toFixed(2) : 0;\n  const cpc = d.Clicks ? +(d.Spend / d.Clicks).toFixed(2) : 0;\n  let status = 'Fix';\n  if (roas >= 3.5 && cpa <= TARGET_CPA) status = 'Scale';\n  else if (roas < 1.5) status = 'Stop';\n  return { json: { ...d, ROAS: roas, CPA: cpa, CTR_Percent: ctr, CPC: cpc, Status: status } };\n});"
+      },
+      "id": "4b635d7d-d419-4119-ad4c-0ea0181c208c",
+      "name": "Calculate ROAS / CPA / CTR",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        96,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Summarize All Campaigns v2 - paste in the Code node BEFORE the AI Agent\n// Fix vs v1: Bottom Losers can NEVER repeat Top Winners.\n// With only 4 campaigns, v1 gave Winners=3 and Losers=3 from the same 4,\n// so Broad + Lookalike appeared in both lists. v2 excludes winners first.\nconst campaigns = $input.all().map(i => i.json);\n\nconst totals = campaigns.reduce((a,c) => ({\n  spend: a.spend + (+c.Spend||0),\n  revenue: a.revenue + (+c.Revenue||0),\n  conversions: a.conversions + (+c.Conversions||0),\n  clicks: a.clicks + (+c.Clicks||0),\n  impressions: a.impressions + (+c.Impressions||0),\n}), {spend:0, revenue:0, conversions:0, clicks:0, impressions:0});\n\ntotals.roas = totals.spend ? +(totals.revenue/totals.spend).toFixed(2) : 0;\ntotals.cpa = totals.conversions ? +(totals.spend/totals.conversions).toFixed(2) : 0;\ntotals.ctr = totals.impressions ? +(totals.clicks/totals.impressions*100).toFixed(2) : 0;\n\nconst sorted = [...campaigns].sort((a,b) => b.ROAS - a.ROAS);\nconst top3_winners = sorted.slice(0,3);\nconst winnerNames = new Set(top3_winners.map(c => c.Campaign));\n// Losers = everyone NOT in winners, worst first, max 3. May be 0, 1 or 2 items - that is correct.\nconst bottom_losers = sorted.filter(c => !winnerNames.has(c.Campaign))\n  .sort((a,b) => a.ROAS - b.ROAS).slice(0,3);\n\nreturn [{\n  json: {\n    totals,\n    top3_winners,\n    bottom_losers,\n    wasted_spend: campaigns.filter(c => c.Status==='Stop')\n      .reduce((s,c) => s + (+c.Spend||0), 0),\n    all_campaigns: campaigns\n  }\n}];\n"
+      },
+      "id": "3578208f-1b15-43f3-bde2-7da33b094c6f",
+      "name": "Summarize All Campaigns",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Analyse these campaigns and write a weekly report:\n{{ JSON.stringify($json) }}\n\nRules you MUST follow:\n1. Winners section: use ONLY the campaigns in top3_winners. Do not add any other campaign.\n2. Losers section: use ONLY the campaigns in bottom_losers. That list may have 1, 2 or 3 campaigns - list exactly those, do not fill it up to 3.\n3. A campaign must NEVER appear in both Winners and Losers.\n4. Wasted Spend: use ONLY the wasted_spend value given in the data. Do not recalculate it.\n5. Use the totals given in the data (spend, revenue, roas, cpa, conversions). Do not recalculate them.\n\nWrite the report with EXACTLY these 5 headings, in this order:\n## Summary\n## Winners\n## Losers\n## Wasted Spend\n## Next Actions\n\nNext Actions must be exactly 3 actions: 1 Scale, 1 Fix, 1 Stop, based on the Status field of the campaigns.",
+        "options": {
+          "systemMessage": "You are an Ad Analytics & Reporting VA. Target ROAS is 3.0, Target CPA is $15. Keep reports clear and client-friendly, no jargon. Always end with exactly 3 next actions: 1 Scale, 1 Fix, 1 Stop. Never list the same campaign as both a winner and a loser. If a list in the data has fewer than 3 campaigns, report only those campaigns - never invent or repeat campaigns to fill a list."
+        }
+      },
+      "id": "57fedbdc-89c3-462d-a630-304b44558052",
+      "name": "AI Agent - Campaign Analysis",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        496,
+        128
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3-flash-preview",
+        "options": {}
+      },
+      "id": "112b1938-af9a-433c-812b-fee5355a6c78",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        448,
+        352
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "iNCKeKmQ2aJs3rAr",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Split Report Sections - paste in a Code node BETWEEN AI Agent and the Append nodes\n// Input: AI Agent output (one text field \"output\") + totals from the Calculate/Summarize node\n// Output: ONE item with field names EXACTLY matching the Summary tab headers,\n// so the Append node can map them cleanly. Winners/Losers/etc text is also included.\nconst report = $input.first().json.output || '';\nconst calc = $('Summarize All Campaigns').item.json;\nconst t = calc.totals || {};\n\nfunction section(name, nextNames) {\n  const pattern = new RegExp('(?:^|\\\\n)#{2,3}\\\\s*' + name + '\\\\s*\\\\n([\\\\s\\\\S]*?)(?=' + (nextNames.length ? '(?:\\\\n#{2,3}\\\\s*(?:' + nextNames.join('|') + '))' : '$') + '|$)', 'i');\n  const m = report.match(pattern);\n  return m ? m[1].trim() : '';\n}\n\nconst summaryText = section('Summary', ['Winners','Losers','Wasted Spend','Next Actions']);\nconst winnersText = section('Winners', ['Losers','Wasted Spend','Next Actions']);\nconst losersText  = section('Losers', ['Wasted Spend','Next Actions']);\nconst wastedText  = section('Wasted Spend', ['Next Actions']);\nconst actionsText = section('Next Actions', []);\n\nreturn [{\n  json: {\n    'Date': new Date().toISOString().slice(0,10),\n    'Total Spend': t.spend,\n    'Total Revenue': t.revenue,\n    'Overall ROAS': t.roas,\n    'Conversions': t.conversions,\n    'Avg CPA': t.cpa,\n    'Target ROAS': 3,\n    'Target CPA': 15,\n    'Executive Summary': summaryText,\n    'Winners Text': winnersText,\n    'Losers Text': losersText,\n    'Wasted Spend Amount': calc.wasted_spend,\n    'Wasted Spend Text': wastedText,\n    'Next Actions Text': actionsText\n  }\n}];\n"
+      },
+      "id": "98dc0542-ffe1-43a8-86a1-e308d737bda0",
+      "name": "Split Report Sections",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E",
+          "mode": "list",
+          "cachedResultName": "Sample Data (Replace with Meta/Google Ads)1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 120242250,
+          "mode": "list",
+          "cachedResultName": "Summary",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit#gid=120242250"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Total Spend": "={{ $json['Total Spend'] }}",
+            "Total Revenue": "={{ $json['Total Revenue'] }}",
+            "Overall ROAS": "={{ $json['Overall ROAS'] }}",
+            "Conversions": "={{ $json.Conversions }}",
+            "Avg CPA": "={{ $json['Avg CPA'] }}",
+            "Target ROAS": "={{ $json['Target ROAS'] }}",
+            "Target CPA": "={{ $json['Target CPA'] }}",
+            "Executive Summary": "={{ $json['Executive Summary'] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Total Spend",
+              "displayName": "Total Spend",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Total Revenue",
+              "displayName": "Total Revenue",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Overall ROAS",
+              "displayName": "Overall ROAS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Conversions",
+              "displayName": "Conversions",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Avg CPA",
+              "displayName": "Avg CPA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Target ROAS",
+              "displayName": "Target ROAS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Target CPA",
+              "displayName": "Target CPA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Executive Summary",
+              "displayName": "Executive Summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "aae22a59-459c-4b37-96ad-7b71c736f25b",
+      "name": "Append - Summary",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1088,
+        -16
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Winners Rows - one item per winner campaign, for the Winners tab\nconst s = $('Summarize All Campaigns').item.json;\nconst date = new Date().toISOString().slice(0,10);\nreturn (s.top3_winners || []).map((c,i) => ({ json: {\n  Date: date, Rank: i+1, Campaign: c.Campaign, Platform: c.Platform,\n  ROAS: c.ROAS, CPA: c.CPA, Note: c.Status\n}}));"
+      },
+      "id": "40d8659d-6c50-4ae5-b99a-0a79af22305a",
+      "name": "Winners Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E",
+          "mode": "list",
+          "cachedResultName": "Sample Data (Replace with Meta/Google Ads)1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1949330404,
+          "mode": "list",
+          "cachedResultName": "Winners",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit#gid=1949330404"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Rank": "={{ $json.Rank }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Platform": "={{ $json.Platform }}",
+            "ROAS": "={{ $json.ROAS }}",
+            "CPA": "={{ $json.CPA }}",
+            "Note": "={{ $json.Note }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Rank",
+              "displayName": "Rank",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Platform",
+              "displayName": "Platform",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ROAS",
+              "displayName": "ROAS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "CPA",
+              "displayName": "CPA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Note",
+              "displayName": "Note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "22494cdb-8888-4694-b2ca-844e48d56bc5",
+      "name": "Append - Winners",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1088,
+        192
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Losers Rows - one item per loser campaign, for the Losers tab (winners are excluded in Summarize v2)\nconst s = $('Summarize All Campaigns').item.json;\nconst date = new Date().toISOString().slice(0,10);\nreturn (s.bottom_losers || []).map((c,i) => ({ json: {\n  Date: date, Rank: i+1, Campaign: c.Campaign, Platform: c.Platform,\n  ROAS: c.ROAS, CPA: c.CPA, Note: c.Status\n}}));"
+      },
+      "id": "1d3cffef-0d73-49a7-9a80-eb3a0b6dc2f6",
+      "name": "Losers Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E",
+          "mode": "list",
+          "cachedResultName": "Sample Data (Replace with Meta/Google Ads)1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1729332569,
+          "mode": "list",
+          "cachedResultName": "Losers",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit#gid=1729332569"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Rank": "={{ $json.Rank }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Platform": "={{ $json.Platform }}",
+            "ROAS": "={{ $json.ROAS }}",
+            "CPA": "={{ $json.CPA }}",
+            "Note": "={{ $json.Note }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Rank",
+              "displayName": "Rank",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Platform",
+              "displayName": "Platform",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ROAS",
+              "displayName": "ROAS",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "CPA",
+              "displayName": "CPA",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Note",
+              "displayName": "Note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "a26e3f94-a46a-44c6-a122-9478ccb45c2f",
+      "name": "Append - Losers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1088,
+        384
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Wasted Spend Row - one item for the Wasted_Spend tab\nconst s = $('Summarize All Campaigns').item.json;\nconst date = new Date().toISOString().slice(0,10);\nconst stops = (s.all_campaigns || []).filter(c => c.Status === 'Stop');\nreturn [{ json: {\n  Date: date, Amount: s.wasted_spend,\n  Campaign: stops.map(c => c.Campaign).join(', '),\n  Reason: 'Spend on Stop campaigns (ROAS < 1.5)'\n}}];"
+      },
+      "id": "eea19f75-6ebb-44b3-a695-e9780dcbdb2f",
+      "name": "Wasted Spend Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        592
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E",
+          "mode": "list",
+          "cachedResultName": "Sample Data (Replace with Meta/Google Ads)1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 2116156180,
+          "mode": "list",
+          "cachedResultName": "Wasted_Spend",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit#gid=2116156180"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Amount": "={{ $json.Amount }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Reason": "={{ $json.Reason }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Amount",
+              "displayName": "Amount",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Reason",
+              "displayName": "Reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "6579fc39-a9d0-4d02-90ee-859320af5d3c",
+      "name": "Append - Wasted_Spend",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1088,
+        592
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Next Actions Rows - parses the AI report's Next Actions section into 3 items\nconst report = $input.first().json.output || '';\nconst date = new Date().toISOString().slice(0,10);\nconst m = report.match(/#{2,3}\\s*Next Actions\\s*\\n([\\s\\S]*)$/i);\nconst text = m ? m[1] : '';\nconst actionText = {\n  Scale: 'Increase budget - this campaign is a winner',\n  Fix: 'Refresh creative / landing page - performance at or near target',\n  Stop: 'Pause this campaign - performance below target'\n};\nconst items = [];\nfor (const line of text.split('\\n')) {\n  const mm = line.match(/^\\s*\\d+\\.\\s*(.*)$/);\n  if (!mm) continue;\n  const clean = mm[1].replace(/\\*\\*/g,'').trim();\n  const idx = clean.indexOf(':');\n  const type = idx >= 0 ? clean.slice(0,idx).trim() : '';\n  const rest = idx >= 0 ? clean.slice(idx+1).trim() : clean;\n  if (!rest) continue;\n  items.push({ json: { Date: date, 'Action Type': type, Campaign: rest, Action: actionText[type] || rest } });\n}\nreturn items;"
+      },
+      "id": "a1b88973-8fe3-4a45-acb5-741c4669cb72",
+      "name": "Next Actions Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E",
+          "mode": "list",
+          "cachedResultName": "Sample Data (Replace with Meta/Google Ads)1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 1695182448,
+          "mode": "list",
+          "cachedResultName": "Next_Actions",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit#gid=1695182448"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $json.Date }}",
+            "Action Type": "={{ $json['Action Type'] }}",
+            "Campaign": "={{ $json.Campaign }}",
+            "Action": "={{ $json.Action }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Action Type",
+              "displayName": "Action Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Campaign",
+              "displayName": "Campaign",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Action",
+              "displayName": "Action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "1c5d33a2-56f3-4779-b080-66f238f80eb7",
+      "name": "Append - Next_Actions",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1088,
+        784
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E",
+          "mode": "list",
+          "cachedResultName": "Sample Data (Replace with Meta/Google Ads)1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 2107089438,
+          "mode": "list",
+          "cachedResultName": "sample_data.csv",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/19uHwqJ5JNnjuA63FCUk_yCxdNdbtWXse-K2us1XA06E/edit#gid=2107089438"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -64,
+        112
+      ],
+      "id": "9e9b44e0-9f48-457e-9f56-b55e11a18b38",
+      "name": "Get row(s) in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LNFMwFisqnbM0MXM",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly - Monday 9am": {
+      "main": [
+        [
+          {
+            "node": "Get row(s) in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate ROAS / CPA / CTR": {
+      "main": [
+        [
+          {
+            "node": "Summarize All Campaigns",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize All Campaigns": {
+      "main": [
+        [
+          {
+            "node": "AI Agent - Campaign Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent - Campaign Analysis",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent - Campaign Analysis": {
+      "main": [
+        [
+          {
+            "node": "Split Report Sections",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Winners Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Losers Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Wasted Spend Row",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Next Actions Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Report Sections": {
+      "main": [
+        [
+          {
+            "node": "Append - Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Winners Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Winners",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Losers Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Losers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wasted Spend Row": {
+      "main": [
+        [
+          {
+            "node": "Append - Wasted_Spend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Next Actions Rows": {
+      "main": [
+        [
+          {
+            "node": "Append - Next_Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get row(s) in sheet": {
+      "main": [
+        [
+          {
+            "node": "Calculate ROAS / CPA / CTR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "8e795e07-3541-420f-b7ae-552ea5b26c9d",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0a7e5efd104e90381c60a59fcd47e025ea8ce640cdfc4ee96207fbe5bf72113a"
+  },
+  "nodeGroups": [],
+  "id": "XgrDwnHBJPBWzYpD",
+  "tags": []
+}
